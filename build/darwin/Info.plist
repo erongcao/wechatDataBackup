@@ -18,7 +18,11 @@
         <key>CFBundleIconFile</key>
         <string>iconfile</string>
         <key>LSMinimumSystemVersion</key>
-        <string>10.13.0</string>
+        <string>11.0</string>
+        <key>NSDocumentsFolderUsageDescription</key>
+        <string>读取你选择的微信数据，并将解密后的备份保存到文档目录。</string>
+        <key>NSAppleEventsUsageDescription</key>
+        <string>用于显示本机微信数据库密钥输入提示。</string>
         <key>NSHighResolutionCapable</key>
         <string>true</string>
         <key>NSHumanReadableCopyright</key>

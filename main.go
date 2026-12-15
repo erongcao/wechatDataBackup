@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"runtime"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -21,8 +22,11 @@ func init() {
 }
 
 func main() {
+	if err := os.MkdirAll(appConfigDir(), 0755); err != nil {
+		log.Println("create config directory:", err)
+	}
 	logJack := &lumberjack.Logger{
-		Filename:   "./app.log",
+		Filename:   appLogPath(),
 		MaxSize:    5,
 		MaxBackups: 1,
 		MaxAge:     30,
@@ -55,7 +59,8 @@ func main() {
 		Bind: []interface{}{
 			app,
 		},
-		Frameless: true,
+		// Keep native window controls on macOS; the existing frameless UI is Windows-specific.
+		Frameless: runtime.GOOS == "windows",
 	})
 
 	if err != nil {

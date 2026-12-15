@@ -81,13 +81,13 @@ func DecryptDat(inFile string, outFile string) error {
 	decodeByte, _, er := findDecodeByte(preTenBts)
 	if er != nil {
 		log.Println(er.Error())
-		return err
+		return er
 	}
 
 	distFile, er := os.Create(outFile)
 	if er != nil {
 		log.Println(er.Error())
-		return err
+		return er
 	}
 	writer := bufio.NewWriter(distFile)
 	_, _ = sourceFile.Seek(0, 0)
@@ -99,7 +99,7 @@ func DecryptDat(inFile string, outFile string) error {
 				break
 			}
 			log.Println("error: ", er.Error())
-			return err
+			return er
 		}
 		for i := 0; i < n; i++ {
 			_ = writer.WriteByte(rBts[i] ^ decodeByte)

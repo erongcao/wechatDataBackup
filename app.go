@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
+	stdRuntime "runtime"
 	"strings"
 	"wechatDataBackup/pkg/utils"
 	"wechatDataBackup/pkg/wechat"
@@ -23,7 +23,7 @@ const (
 	configDefaultUserKey = "userConfig.defaultUser"
 	configUsersKey       = "userConfig.users"
 	configExportPathKey  = "exportPath"
-	appVersion           = "v1.2.4"
+	appVersion           = "v1.2.4-macos.1"
 )
 
 type FileLoader struct {
@@ -37,79 +37,50 @@ func NewFileLoader(prefix string) *FileLoader {
 }
 
 func (h *FileLoader) SetFilePrefix(prefix string) {
-	h.FilePrefix = prefix
+	h.FilePrefix = filepath.Clean(prefix)
 	log.Println("SetFilePrefix", h.FilePrefix)
 }
 
 func (h *FileLoader) ServeHTTP(res http.ResponseWriter, req *http.Request) {
-	requestedFilename := h.FilePrefix + "\\" + strings.TrimPrefix(req.URL.Path, "/")
-
-	file, err := os.Open(requestedFilename)
+	relativePath := strings.TrimPrefix(strings.ReplaceAll(req.URL.Path, "\\", "/"), "/")
+	requestedFilename := filepath.Join(h.FilePrefix, filepath.FromSlash(relativePath))
+	root, err := filepath.Abs(h.FilePrefix)
 	if err != nil {
-		http.Error(res, fmt.Sprintf("Could not load file %s", requestedFilename), http.StatusBadRequest)
+		http.Error(res, "Invalid export root", http.StatusInternalServerError)
+		return
+	}
+	target, err := filepath.Abs(requestedFilename)
+	if err != nil || !pathWithinRoot(root, target) {
+		http.Error(res, "Invalid file path", http.StatusBadRequest)
+		return
+	}
+
+	file, err := os.Open(target)
+	if err != nil {
+		http.Error(res, "Could not load file", http.StatusNotFound)
 		return
 	}
 	defer file.Close()
-
 	fileInfo, err := file.Stat()
-	if err != nil {
+	if err != nil || fileInfo.IsDir() {
 		http.Error(res, "Could not retrieve file info", http.StatusInternalServerError)
 		return
 	}
-
-	fileSize := fileInfo.Size()
-	rangeHeader := req.Header.Get("Range")
-	if rangeHeader == "" {
-		// 无 Range 请求，直接返回整个文件
-		res.Header().Set("Content-Length", strconv.FormatInt(fileSize, 10))
-		http.ServeContent(res, req, requestedFilename, fileInfo.ModTime(), file)
-		return
+	if contentType := mime.TypeByExtension(filepath.Ext(target)); contentType != "" {
+		res.Header().Set("Content-Type", contentType)
 	}
+	// ServeContent handles media range requests on both WebKit and WebView2.
+	http.ServeContent(res, req, target, fileInfo.ModTime(), file)
+}
 
-	var start, end int64
-	if strings.HasPrefix(rangeHeader, "bytes=") {
-		ranges := strings.Split(strings.TrimPrefix(rangeHeader, "bytes="), "-")
-		start, _ = strconv.ParseInt(ranges[0], 10, 64)
+func pathWithinRoot(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
 
-		if len(ranges) > 1 && ranges[1] != "" {
-			end, _ = strconv.ParseInt(ranges[1], 10, 64)
-		} else {
-			end = fileSize - 1
-		}
-	} else {
-		http.Error(res, "Invalid Range header", http.StatusRequestedRangeNotSatisfiable)
-		return
-	}
-
-	if start < 0 || end >= fileSize || start > end {
-		http.Error(res, "Requested range not satisfiable", http.StatusRequestedRangeNotSatisfiable)
-		return
-	}
-
-	contentType := mime.TypeByExtension(filepath.Ext(requestedFilename))
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-	res.Header().Set("Content-Type", contentType)
-	res.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, fileSize))
-	res.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
-	res.WriteHeader(http.StatusPartialContent)
-	buffer := make([]byte, 102400)
-	file.Seek(start, 0)
-	for current := start; current <= end; {
-		readSize := int64(len(buffer))
-		if end-current+1 < readSize {
-			readSize = end - current + 1
-		}
-
-		n, err := file.Read(buffer[:readSize])
-		if err != nil {
-			break
-		}
-
-		res.Write(buffer[:n])
-		current += int64(n)
-	}
+func resolveExportPath(root, name string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
+	return filepath.Join(root, filepath.FromSlash(strings.TrimLeft(name, "/")))
 }
 
 // App struct
@@ -153,15 +124,28 @@ func NewApp() *App {
 	a := &App{}
 	log.Println("App version:", appVersion)
 	a.firstInit = true
-	a.FLoader = NewFileLoader(".\\")
+	a.FLoader = NewFileLoader(defaultExportPath())
+	configDir := appConfigDir()
+	if err := os.MkdirAll(configDir, 0755); err != nil {
+		log.Println("create config directory:", err)
+	}
 	viper.SetConfigName(defaultConfig)
 	viper.SetConfigType("json")
-	viper.AddConfigPath(".")
+	if sharedRoot, ok := sharedExportRoot(); ok {
+		viper.AddConfigPath(sharedRoot)
+	}
+	viper.AddConfigPath(configDir)
+	viper.AddConfigPath(".") // Read configurations created by older Windows builds.
 	if err := viper.ReadInConfig(); err == nil {
 		a.defaultUser = viper.GetString(configDefaultUserKey)
 		a.users = viper.GetStringSlice(configUsersKey)
 		prefix := viper.GetString(configExportPathKey)
 		if prefix != "" {
+			if !filepath.IsAbs(prefix) {
+				if used := viper.ConfigFileUsed(); used != "" {
+					prefix = filepath.Join(filepath.Dir(used), prefix)
+				}
+			}
 			log.Println("SetFilePrefix", prefix)
 			a.FLoader.SetFilePrefix(prefix)
 		}
@@ -174,6 +158,61 @@ func NewApp() *App {
 	}
 
 	return a
+}
+
+func appConfigDir() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "."
+	}
+	return filepath.Join(dir, "wechatDataBackup")
+}
+
+func appLogPath() string {
+	return filepath.Join(appConfigDir(), "app.log")
+}
+
+func defaultExportPath() string {
+	if sharedRoot, ok := sharedExportRoot(); ok {
+		return sharedRoot
+	}
+	if stdRuntime.GOOS != "darwin" {
+		return "."
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "."
+	}
+	path := filepath.Join(home, "Documents", "wechatDataBackup")
+	if err := os.MkdirAll(path, 0755); err != nil {
+		log.Println("create default export directory:", err)
+	}
+	return path
+}
+
+func sharedExportRoot() (string, bool) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", false
+	}
+	var root string
+	if stdRuntime.GOOS == "darwin" {
+		bundle := filepath.Clean(filepath.Join(filepath.Dir(executable), "..", ".."))
+		if filepath.Ext(bundle) != ".app" {
+			return "", false
+		}
+		root = filepath.Dir(bundle)
+	} else {
+		root = filepath.Dir(executable)
+	}
+	if _, err := os.Stat(filepath.Join(root, "config.json")); err != nil {
+		return "", false
+	}
+	return root, true
+}
+
+func accountURLPrefix(account string) string {
+	return "/User/" + account
 }
 
 // startup is called when the app starts. The context is saved
@@ -246,17 +285,17 @@ func (a *App) ExportWeChatAllData(full bool, acountName string) {
 			return
 		}
 
-		prefixExportPath := a.FLoader.FilePrefix + "\\User\\"
+		prefixExportPath := filepath.Join(a.FLoader.FilePrefix, "User")
 		_, err := os.Stat(prefixExportPath)
 		if err != nil {
-			os.Mkdir(prefixExportPath, os.ModeDir)
+			os.MkdirAll(prefixExportPath, 0755)
 		}
 
 		expPath := prefixExportPath + pInfo.AcountName
 		_, err = os.Stat(expPath)
 		if err == nil {
 			if !full {
-				os.RemoveAll(expPath + "\\Msg")
+				os.RemoveAll(filepath.Join(expPath, "Msg"))
 			} else {
 				os.RemoveAll(expPath)
 			}
@@ -264,7 +303,7 @@ func (a *App) ExportWeChatAllData(full bool, acountName string) {
 
 		_, err = os.Stat(expPath)
 		if err != nil {
-			os.Mkdir(expPath, os.ModeDir)
+			os.MkdirAll(expPath, 0755)
 		}
 
 		go wechat.ExportWeChatAllData(*pInfo, expPath, progress)
@@ -326,8 +365,8 @@ func (a *App) WeChatInit() {
 		return
 	}
 
-	expPath := a.FLoader.FilePrefix + "\\User\\" + a.defaultUser
-	prefixPath := "\\User\\" + a.defaultUser
+	expPath := filepath.Join(a.FLoader.FilePrefix, "User", a.defaultUser)
+	prefixPath := accountURLPrefix(a.defaultUser)
 	wechat.ExportWeChatHeadImage(expPath)
 	if a.createWechatDataProvider(expPath, prefixPath) == nil {
 		infoJson, _ := json.Marshal(a.provider.SelfInfo)
@@ -449,13 +488,9 @@ func (a *App) setCurrentConfig() {
 	viper.Set(configDefaultUserKey, a.defaultUser)
 	viper.Set(configUsersKey, a.users)
 	viper.Set(configExportPathKey, a.FLoader.FilePrefix)
-	err := viper.SafeWriteConfig()
-	if err != nil {
-		log.Println(err)
-		err = viper.WriteConfig()
-		if err != nil {
-			log.Println(err)
-		}
+	configPath := filepath.Join(appConfigDir(), defaultConfig+".json")
+	if err := viper.WriteConfigAs(configPath); err != nil {
+		log.Println("write config:", err)
 	}
 }
 
@@ -480,7 +515,7 @@ func (a *App) OpenFileOrExplorer(filePath string, explorer bool) string {
 	// }
 	// log.Println("OpenFileOrExplorer:", filePath)
 
-	path := a.FLoader.FilePrefix + filePath
+	path := resolveExportPath(a.FLoader.FilePrefix, filePath)
 	err := utils.OpenFileOrExplorer(path, explorer)
 	if err != nil {
 		return "{\"result\": \"OpenFileOrExplorer failed\", \"status\":\"failed\"}"
@@ -516,13 +551,13 @@ func (a *App) GetWechatLocalAccountInfo() string {
 	infos.Total = 0
 	infos.CurrentAccount = a.defaultUser
 	for i := range a.users {
-		resPath := a.FLoader.FilePrefix + "\\User\\" + a.users[i]
+		resPath := filepath.Join(a.FLoader.FilePrefix, "User", a.users[i])
 		if _, err := os.Stat(resPath); err != nil {
 			log.Println("GetWechatLocalAccountInfo:", resPath, err)
 			continue
 		}
 
-		prefixResPath := "\\User\\" + a.users[i]
+		prefixResPath := accountURLPrefix(a.users[i])
 		info, err := wechat.WechatGetAccountInfo(resPath, prefixResPath, a.users[i])
 		if err != nil {
 			log.Println("GetWechatLocalAccountInfo", err)
@@ -580,7 +615,7 @@ func (a *App) ExportPathIsCanWrite() bool {
 
 func (a *App) OpenExportPath() {
 	path := a.FLoader.FilePrefix
-	runtime.BrowserOpenURL(a.ctx, path)
+	utils.OpenFileOrExplorer(path, true)
 }
 
 func (a *App) OpenDirectoryDialog() string {
@@ -611,6 +646,7 @@ func (a *App) OpenDirectoryDialog() string {
 	a.FLoader.SetFilePrefix(selectedDir)
 	log.Println("OpenDirectoryDialog:", selectedDir)
 	a.scanAccountByPath(selectedDir)
+	a.setCurrentConfig()
 	return selectedDir
 }
 
@@ -620,7 +656,7 @@ func (a *App) scanAccountByPath(path string) error {
 	infos.Total = 0
 	infos.CurrentAccount = ""
 
-	userPath := path + "\\User\\"
+	userPath := filepath.Join(path, "User")
 	if _, err := os.Stat(userPath); err != nil {
 		return err
 	}
@@ -636,8 +672,8 @@ func (a *App) scanAccountByPath(path string) error {
 			continue
 		}
 		log.Println("dirs[i].Name():", dirs[i].Name())
-		resPath := path + "\\User\\" + dirs[i].Name()
-		prefixResPath := "\\User\\" + dirs[i].Name()
+		resPath := filepath.Join(path, "User", dirs[i].Name())
+		prefixResPath := accountURLPrefix(dirs[i].Name())
 		info, err := wechat.WechatGetAccountInfo(resPath, prefixResPath, dirs[i].Name())
 		if err != nil {
 			log.Println("GetWechatLocalAccountInfo", err)
@@ -676,11 +712,11 @@ func (a *App) scanAccountByPath(path string) error {
 }
 
 func (a *App) OepnLogFileExplorer() {
-	utils.OpenFileOrExplorer(".\\app.log", true)
+	utils.OpenFileOrExplorer(appLogPath(), true)
 }
 
 func (a *App) SaveFileDialog(file string, alisa string) string {
-	filePath := a.FLoader.FilePrefix + file
+	filePath := resolveExportPath(a.FLoader.FilePrefix, file)
 	if _, err := os.Stat(filePath); err != nil {
 		log.Println("SaveFileDialog:", err)
 		return err.Error()
@@ -818,7 +854,7 @@ func (a *App) ExportWeChatDataByUserName(userName, path string) string {
 		return "PathIsCanWriteFile: " + path
 	}
 
-	exPath := path + "\\" + "wechatDataBackup_" + userName
+	exPath := filepath.Join(path, "wechatDataBackup_"+userName)
 	if _, err := os.Stat(exPath); err != nil {
 		os.MkdirAll(exPath, os.ModePerm)
 	} else {
@@ -833,7 +869,7 @@ func (a *App) ExportWeChatDataByUserName(userName, path string) string {
 	}
 
 	config := map[string]interface{}{
-		"exportpath": ".\\",
+		"exportpath": ".",
 		"userconfig": map[string]interface{}{
 			"defaultuser": a.defaultUser,
 			"users":       []string{a.defaultUser},
@@ -846,7 +882,7 @@ func (a *App) ExportWeChatDataByUserName(userName, path string) string {
 		return "MarshalIndent:" + err.Error()
 	}
 
-	configPath := exPath + "\\" + "config.json"
+	configPath := filepath.Join(exPath, "config.json")
 	err = os.WriteFile(configPath, configJson, os.ModePerm)
 	if err != nil {
 		log.Println("WriteFile:", err)
@@ -859,15 +895,33 @@ func (a *App) ExportWeChatDataByUserName(userName, path string) string {
 		return "Executable:" + err.Error()
 	}
 
-	exeDstPath := exPath + "\\" + "wechatDataBackup.exe"
+	if stdRuntime.GOOS == "darwin" {
+		// <App>.app/Contents/MacOS/<binary> -> copy the complete bundle.
+		bundlePath := filepath.Clean(filepath.Join(filepath.Dir(exeSrcPath), "..", ".."))
+		if filepath.Ext(bundlePath) == ".app" {
+			exeDstPath := filepath.Join(exPath, filepath.Base(bundlePath))
+			log.Printf("Copy application [%s] -> [%s]\n", bundlePath, exeDstPath)
+			if err := utils.CopyDir(bundlePath, exeDstPath); err != nil {
+				return "Copy application:" + err.Error()
+			}
+			return ""
+		}
+	}
+
+	exeName := "wechatDataBackup"
+	if stdRuntime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	exeDstPath := filepath.Join(exPath, exeName)
 	log.Printf("Copy [%s] -> [%s]\n", exeSrcPath, exeDstPath)
 	_, err = utils.CopyFile(exeSrcPath, exeDstPath)
 	if err != nil {
 		log.Println("CopyFile:", err)
 		return "CopyFile:" + err.Error()
 	}
-	return ""
-
+	if stdRuntime.GOOS != "windows" {
+		_ = os.Chmod(exeDstPath, 0755)
+	}
 	return ""
 }
 

@@ -11,12 +11,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/pkg/browser"
 	"github.com/shirou/gopsutil/v3/disk"
 	"golang.org/x/net/html"
-	"golang.org/x/sys/windows/registry"
 )
 
 type PathStat struct {
@@ -27,68 +27,33 @@ type PathStat struct {
 	UsedPercent float64 `json:"usedPercent"`
 }
 
-func getDefaultProgram(fileExtension string) (string, error) {
-	key, err := registry.OpenKey(registry.CLASSES_ROOT, fmt.Sprintf(`.%s`, fileExtension), registry.QUERY_VALUE)
-	if err != nil {
-		return "", err
-	}
-	defer key.Close()
-
-	// 读取默认程序关联值
-	defaultProgram, _, err := key.GetStringValue("")
-	if err != nil {
-		return "", err
-	}
-
-	return defaultProgram, nil
-}
-
-func hasDefaultProgram(fileExtension string) bool {
-	prog, err := getDefaultProgram(fileExtension)
-	if err != nil {
-		log.Println("getDefaultProgram Error:", err)
-		return false
-	}
-
-	if prog == "" {
-		return false
-	}
-
-	return true
-}
-
 func OpenFileOrExplorer(filePath string, explorer bool) error {
-	if _, err := os.Stat(filePath); err != nil {
+	info, err := os.Stat(filePath)
+	if err != nil {
 		log.Printf("%s %v\n", filePath, err)
 		return err
 	}
 
-	canOpen := false
-	fileExtension := ""
-	index := strings.LastIndex(filePath, ".")
-	if index > 0 {
-		fileExtension = filePath[index+1:]
-		canOpen = hasDefaultProgram(fileExtension)
-	}
-
-	if canOpen && !explorer {
+	if !explorer && !info.IsDir() {
 		return browser.OpenFile(filePath)
 	}
 
-	commandArgs := []string{"/select,", filePath}
-	fmt.Println("cmd:", "explorer", commandArgs)
-
-	// 创建一个Cmd结构体表示要执行的命令
-	cmd := exec.Command("explorer", commandArgs...)
-
-	// 执行命令并等待它完成
-	err := cmd.Run()
-	if err != nil {
-		log.Printf("Error executing command: %s\n", err)
-		// return err
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("explorer", "/select,", filePath)
+	case "darwin":
+		if info.IsDir() {
+			cmd = exec.Command("open", filePath)
+		} else {
+			cmd = exec.Command("open", "-R", filePath)
+		}
+	default:
+		cmd = exec.Command("xdg-open", filePath)
 	}
-
-	fmt.Println("Command executed successfully")
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("open %s: %w", filePath, err)
+	}
 	return nil
 }
 
@@ -114,17 +79,19 @@ func GetPathStat(path string) (PathStat, error) {
 }
 
 func PathIsCanWriteFile(path string) bool {
-
-	filepath := fmt.Sprintf("%s\\CanWrite.txt", path)
-	file, err := os.OpenFile(filepath, os.O_CREATE|os.O_WRONLY, 0644)
+	if err := os.MkdirAll(path, 0755); err != nil {
+		return false
+	}
+	probePath := filepath.Join(path, ".wechatDataBackup-write-test")
+	file, err := os.OpenFile(probePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return false
 	}
-
-	file.Close()
-	os.Remove(filepath)
-
-	return true
+	if err := file.Close(); err != nil {
+		os.Remove(probePath)
+		return false
+	}
+	return os.Remove(probePath) == nil
 }
 
 func CopyFile(src, dst string) (int64, error) {

@@ -8,14 +8,15 @@
 
 # Wails directories
 build/bin
+dist/
 frontend/wailsjs
 frontend/node_modules
 
 # Wails junk files
 .syso
 
-# Go files
-go.sum
+# Go build artifacts
+*.test
 
 # IDEs
 .idea

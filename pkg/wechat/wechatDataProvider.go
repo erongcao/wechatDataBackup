@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -266,6 +267,29 @@ const (
 	UserDataDB      = "UserData.db"
 )
 
+func resourceURL(prefix string, elements ...string) string {
+	parts := append([]string{strings.ReplaceAll(prefix, "\\", "/")}, elements...)
+	return pathpkg.Join(parts...)
+}
+
+func (P *WechatDataProvider) wechatResourcePath(rawPath string) string {
+	if rawPath == "" || strings.HasPrefix(rawPath, "http://") || strings.HasPrefix(rawPath, "https://") {
+		return rawPath
+	}
+	normalized := strings.ReplaceAll(rawPath, "\\", "/")
+	accountMarker := "/" + P.SelfInfo.UserName + "/"
+	if index := strings.Index(normalized, accountMarker); index >= 0 {
+		return resourceURL(P.prefixResPath, normalized[index+len(accountMarker):])
+	}
+	if strings.HasPrefix(normalized, P.SelfInfo.UserName+"/") {
+		return resourceURL(P.prefixResPath, strings.TrimPrefix(normalized, P.SelfInfo.UserName+"/"))
+	}
+	if index := strings.Index(normalized, "/FileStorage/"); index >= 0 {
+		return resourceURL(P.prefixResPath, normalized[index+1:])
+	}
+	return resourceURL(P.prefixResPath, strings.TrimLeft(normalized, "/"))
+}
+
 type byTime []*wechatMsgDB
 
 func (a byTime) Len() int           { return len(a) }
@@ -301,7 +325,7 @@ func CreateWechatDataProvider(resPath string, prefixRes string) (*WechatDataProv
 	log.Println(resPath)
 
 	userName := filepath.Base(resPath)
-	MicroMsgDBPath := resPath + "\\Msg\\" + MicroMsgDB
+	MicroMsgDBPath := filepath.Join(resPath, "Msg", MicroMsgDB)
 	if _, err := os.Stat(MicroMsgDBPath); err != nil {
 		log.Println("CreateWechatDataProvider failed", MicroMsgDBPath, err)
 		return provider, err
@@ -313,7 +337,7 @@ func CreateWechatDataProvider(resPath string, prefixRes string) (*WechatDataProv
 	}
 
 	var openIMContact *sql.DB
-	OpenIMContactDBPath := resPath + "\\Msg\\" + OpenIMContactDB
+	OpenIMContactDBPath := filepath.Join(resPath, "Msg", OpenIMContactDB)
 	if _, err := os.Stat(OpenIMContactDBPath); err == nil {
 		openIMContact, err = sql.Open("sqlite3", OpenIMContactDBPath)
 		if err != nil {
@@ -321,14 +345,14 @@ func CreateWechatDataProvider(resPath string, prefixRes string) (*WechatDataProv
 		}
 	}
 
-	UserDataDBPath := resPath + "\\Msg\\" + UserDataDB
+	UserDataDBPath := filepath.Join(resPath, "Msg", UserDataDB)
 	userData := openUserDataDB(UserDataDBPath)
 	if userData == nil {
 		log.Printf("open db %s error: %v", UserDataDBPath, err)
 		return provider, err
 	}
 
-	msgDBPath := fmt.Sprintf("%s\\Msg\\Multi\\MSG.db", provider.resPath)
+	msgDBPath := filepath.Join(provider.resPath, "Msg", "Multi", "MSG.db")
 	if _, err := os.Stat(msgDBPath); err == nil {
 		log.Println("msgDBPath", msgDBPath)
 		msgDB, err := wechatOpenMsgDB(msgDBPath)
@@ -343,7 +367,7 @@ func CreateWechatDataProvider(resPath string, prefixRes string) (*WechatDataProv
 
 	index := 0
 	for {
-		msgDBPath := fmt.Sprintf("%s\\Msg\\Multi\\MSG%d.db", provider.resPath, index)
+		msgDBPath := filepath.Join(provider.resPath, "Msg", "Multi", fmt.Sprintf("MSG%d.db", index))
 		if _, err := os.Stat(msgDBPath); err != nil {
 			log.Println("msgDBPath end", msgDBPath)
 			break
@@ -446,8 +470,8 @@ func (P *WechatDataProvider) WechatGetUserInfoByName(name string) (*WeChatUserIn
 	info.BigHeadImgUrl = bigHeadImgUrl
 	info.IsGroup = strings.HasSuffix(UserName, "@chatroom")
 
-	localHeadImgPath := fmt.Sprintf("%s\\FileStorage\\HeadImage\\%s.headimg", P.resPath, name)
-	relativePath := fmt.Sprintf("%s\\FileStorage\\HeadImage\\%s.headimg", P.prefixResPath, name)
+	localHeadImgPath := filepath.Join(P.resPath, "FileStorage", "HeadImage", name+".headimg")
+	relativePath := resourceURL(P.prefixResPath, "FileStorage", "HeadImage", name+".headimg")
 	if _, err = os.Stat(localHeadImgPath); err == nil {
 		info.LocalHeadImgUrl = relativePath
 	}
@@ -487,8 +511,8 @@ func (P *WechatDataProvider) WechatGetOpenIMMUserInfoByName(name string) (*WeCha
 	info.BigHeadImgUrl = bigHeadImgUrl
 	info.IsGroup = strings.HasSuffix(UserName, "@chatroom")
 
-	localHeadImgPath := fmt.Sprintf("%s\\FileStorage\\HeadImage\\%s.headimg", P.resPath, name)
-	relativePath := fmt.Sprintf("%s\\FileStorage\\HeadImage\\%s.headimg", P.prefixResPath, name)
+	localHeadImgPath := filepath.Join(P.resPath, "FileStorage", "HeadImage", name+".headimg")
+	relativePath := resourceURL(P.prefixResPath, "FileStorage", "HeadImage", name+".headimg")
 	if _, err = os.Stat(localHeadImgPath); err == nil {
 		info.LocalHeadImgUrl = relativePath
 	}
@@ -914,30 +938,30 @@ func (P *WechatDataProvider) wechatMessageExtraHandle(msg *WeChatMessage) {
 		case 3:
 			if len(ext.Field2) > 0 {
 				if msg.Type == Wechat_Message_Type_Picture || msg.Type == Wechat_Message_Type_Video || msg.Type == Wechat_Message_Type_Misc {
-					msg.ThumbPath = P.prefixResPath + ext.Field2[len(P.SelfInfo.UserName):]
+					msg.ThumbPath = P.wechatResourcePath(ext.Field2)
 				}
 
 				if msg.Type == Wechat_Message_Type_Misc && (msg.SubType == Wechat_Misc_Message_Music || msg.SubType == Wechat_Misc_Message_TingListen) {
-					msg.MusicInfo.ThumbPath = P.prefixResPath + ext.Field2[len(P.SelfInfo.UserName):]
+					msg.MusicInfo.ThumbPath = P.wechatResourcePath(ext.Field2)
 				} else if msg.Type == Wechat_Message_Type_Location {
-					msg.LocationInfo.ThumbPath = P.prefixResPath + ext.Field2[len(P.SelfInfo.UserName):]
+					msg.LocationInfo.ThumbPath = P.wechatResourcePath(ext.Field2)
 				}
 			}
 		case 4:
 			if len(ext.Field2) > 0 {
 				if msg.Type == Wechat_Message_Type_Misc && msg.SubType == Wechat_Misc_Message_File {
-					msg.FileInfo.FilePath = P.prefixResPath + ext.Field2[len(P.SelfInfo.UserName):]
-					msg.FileInfo.FileName = filepath.Base(ext.Field2)
+					msg.FileInfo.FilePath = P.wechatResourcePath(ext.Field2)
+					msg.FileInfo.FileName = pathpkg.Base(strings.ReplaceAll(ext.Field2, "\\", "/"))
 				} else if msg.Type == Wechat_Message_Type_Picture || msg.Type == Wechat_Message_Type_Video || msg.Type == Wechat_Message_Type_Misc {
-					msg.ImagePath = P.prefixResPath + ext.Field2[len(P.SelfInfo.UserName):]
-					msg.VideoPath = P.prefixResPath + ext.Field2[len(P.SelfInfo.UserName):]
+					msg.ImagePath = P.wechatResourcePath(ext.Field2)
+					msg.VideoPath = P.wechatResourcePath(ext.Field2)
 				}
 			}
 		}
 	}
 
 	if msg.Type == Wechat_Message_Type_Voice {
-		msg.VoicePath = fmt.Sprintf("%s\\FileStorage\\Voice\\%s.mp3", P.prefixResPath, msg.MsgSvrId)
+		msg.VoicePath = resourceURL(P.prefixResPath, "FileStorage", "Voice", msg.MsgSvrId+".mp3")
 	}
 }
 
@@ -1097,8 +1121,8 @@ func (P *WechatDataProvider) wechatMessageVisitHandke(msg *WeChatMessage) {
 		msg.VisitInfo.NickName = attr["nickname"]
 		msg.VisitInfo.SmallHeadImgUrl = attr["smallheadimgurl"]
 		msg.VisitInfo.BigHeadImgUrl = attr["bigheadimgurl"]
-		localHeadImgPath := fmt.Sprintf("%s\\FileStorage\\HeadImage\\%s.headimg", P.resPath, userName)
-		relativePath := fmt.Sprintf("%s\\FileStorage\\HeadImage\\%s.headimg", P.prefixResPath, userName)
+		localHeadImgPath := filepath.Join(P.resPath, "FileStorage", "HeadImage", userName+".headimg")
+		relativePath := resourceURL(P.prefixResPath, "FileStorage", "HeadImage", userName+".headimg")
 		if _, err = os.Stat(localHeadImgPath); err == nil {
 			msg.VisitInfo.LocalHeadImgUrl = relativePath
 		}
@@ -1371,7 +1395,7 @@ func (P *WechatDataProvider) wechatGetAllContact() (*WeChatContactList, error) {
 }
 
 func WechatGetAccountInfo(resPath, prefixRes, accountName string) (*WeChatAccountInfo, error) {
-	MicroMsgDBPath := resPath + "\\Msg\\" + MicroMsgDB
+	MicroMsgDBPath := filepath.Join(resPath, "Msg", MicroMsgDB)
 	if _, err := os.Stat(MicroMsgDBPath); err != nil {
 		log.Println("MicroMsgDBPath:", MicroMsgDBPath, err)
 		return nil, err
@@ -1412,8 +1436,8 @@ func WechatGetAccountInfo(resPath, prefixRes, accountName string) (*WeChatAccoun
 	info.SmallHeadImgUrl = smallHeadImgUrl
 	info.BigHeadImgUrl = bigHeadImgUrl
 
-	localHeadImgPath := fmt.Sprintf("%s\\FileStorage\\HeadImage\\%s.headimg", resPath, accountName)
-	relativePath := fmt.Sprintf("%s\\FileStorage\\HeadImage\\%s.headimg", prefixRes, accountName)
+	localHeadImgPath := filepath.Join(resPath, "FileStorage", "HeadImage", accountName+".headimg")
+	relativePath := resourceURL(prefixRes, "FileStorage", "HeadImage", accountName+".headimg")
 	if _, err = os.Stat(localHeadImgPath); err == nil {
 		info.LocalHeadImgUrl = relativePath
 	}
@@ -1433,8 +1457,8 @@ func (P *WechatDataProvider) urlconvertCacheName(url string, timestamp int64) st
 	t := time.Unix(timestamp, 0)
 	yearMonth := t.Format("2006-01")
 	md5String := utils.Hash256Sum([]byte(url))
-	realPath := fmt.Sprintf("%s\\FileStorage\\Cache\\%s\\%s.jpg", P.resPath, yearMonth, md5String)
-	path := fmt.Sprintf("%s\\FileStorage\\Cache\\%s\\%s.jpg", P.prefixResPath, yearMonth, md5String)
+	realPath := filepath.Join(P.resPath, "FileStorage", "Cache", yearMonth, md5String+".jpg")
+	path := resourceURL(P.prefixResPath, "FileStorage", "Cache", yearMonth, md5String+".jpg")
 
 	if _, err := os.Stat(realPath); err == nil {
 		return path
@@ -1660,10 +1684,10 @@ func (P *WechatDataProvider) WeChatExportDataByUserName(userName, exportPath str
 }
 
 func (P *WechatDataProvider) WeChatExportDBByUserName(userName, exportPath string) error {
-	msgPath := fmt.Sprintf("%s\\User\\%s\\Msg", exportPath, P.SelfInfo.UserName)
-	multiPath := fmt.Sprintf("%s\\Multi", msgPath)
+	msgPath := filepath.Join(exportPath, "User", P.SelfInfo.UserName, "Msg")
+	multiPath := filepath.Join(msgPath, "Multi")
 	if _, err := os.Stat(multiPath); err != nil {
-		if err := os.MkdirAll(multiPath, 0644); err != nil {
+		if err := os.MkdirAll(multiPath, 0755); err != nil {
 			log.Printf("MkdirAll %s failed: %v\n", multiPath, err)
 			return err
 		}
@@ -1697,7 +1721,7 @@ func (P *WechatDataProvider) WeChatExportDBByUserName(userName, exportPath strin
 }
 
 func (P *WechatDataProvider) weChatExportMicroMsgDBByUserName(userName, exportPath string) error {
-	exMicroMsgDBPath := exportPath + "\\" + MicroMsgDB
+	exMicroMsgDBPath := filepath.Join(exportPath, MicroMsgDB)
 	if _, err := os.Stat(exMicroMsgDBPath); err == nil {
 		log.Println("exist", exMicroMsgDBPath)
 		return errors.New("exist " + exMicroMsgDBPath)
@@ -1794,7 +1818,7 @@ func (P *WechatDataProvider) weChatExportMicroMsgDBByUserName(userName, exportPa
 }
 
 func (P *WechatDataProvider) weChatExportMsgDBByUserName(userName, exportPath string) error {
-	exMsgDBPath := exportPath + "\\" + "MSG.db"
+	exMsgDBPath := filepath.Join(exportPath, "MSG.db")
 	if _, err := os.Stat(exMsgDBPath); err == nil {
 		log.Println("exist", exMsgDBPath)
 		return errors.New("exist " + exMsgDBPath)
@@ -1840,7 +1864,7 @@ func (P *WechatDataProvider) weChatExportMsgDBByUserName(userName, exportPath st
 }
 
 func (P *WechatDataProvider) weChatExportUserDataDBByUserName(userName, exportPath string) error {
-	exUserDataDBPath := exportPath + "\\" + UserDataDB
+	exUserDataDBPath := filepath.Join(exportPath, UserDataDB)
 	if _, err := os.Stat(exUserDataDBPath); err == nil {
 		log.Println("exist", exUserDataDBPath)
 		return errors.New("exist " + exUserDataDBPath)
@@ -1905,7 +1929,7 @@ func (P *WechatDataProvider) weChatExportOpenIMContactDBByUserName(userName, exp
 		return nil
 	}
 
-	exOpenIMContactDBPath := exportPath + "\\" + OpenIMContactDB
+	exOpenIMContactDBPath := filepath.Join(exportPath, OpenIMContactDB)
 	if _, err := os.Stat(exOpenIMContactDBPath); err == nil {
 		log.Println("exist", exOpenIMContactDBPath)
 		return errors.New("exist " + exOpenIMContactDBPath)
@@ -2065,13 +2089,13 @@ func (P *WechatDataProvider) WeChatExportFileByUserName(userName, exportPath str
 		if path == "" {
 			return
 		}
-		srcFile := topDir + path
+		srcFile := filepath.Join(topDir, filepath.FromSlash(strings.TrimLeft(strings.ReplaceAll(path, "\\", "/"), "/")))
 		if _, err := os.Stat(srcFile); err != nil {
 			// log.Println("no exist:", srcFile)
 			return
 		}
 
-		dstFile := exportPath + path
+		dstFile := filepath.Join(exportPath, filepath.FromSlash(strings.TrimLeft(strings.ReplaceAll(path, "\\", "/"), "/")))
 		dstDir := filepath.Dir(dstFile)
 		if _, err := os.Stat(dstDir); err != nil {
 			os.MkdirAll(dstDir, os.ModePerm)

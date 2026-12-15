@@ -9,5 +9,11 @@
   "author": {
     "name": "hal",
     "email": "1174221722@qq.com"
+  },
+  "info": {
+    "productName": "wechatDataBackup",
+    "productVersion": "1.2.4.1",
+    "comments": "wechatDataBackup macOS fork",
+    "copyright": "Apache-2.0"
   }
 }

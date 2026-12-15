@@ -33,7 +33,8 @@
 * 基于wails开发 + React前端，实现PC端微信聊天记录一键导出功能。
 * 导出后数据可以做永久化保存，即使微信停止支持，聊天记录也可以随时查看。
 * 前端界面尽量与微信界面保持一致，减少使用成本。
-* 理论上支持所有Windows 32/64位微信版本。
+* Windows 版本支持 Windows 32/64 位微信 3.x。
+* macOS 分叉支持 Apple Silicon（macOS 11+）、既有备份浏览，以及 macOS 微信 3.x 的解密导出。
 
 效果图如下：
 
@@ -55,6 +56,24 @@ wails build
 编译成功后在可执行二进制文件路径`build\bin\wechatDataBackup.exe`
 
 如果编译错误可能是没有gcc环境导致的，可以安装 [tdm-gcc](https://jmeubank.github.io/tdm-gcc/) 后在尝试。
+
+### macOS（Apple Silicon）
+
+要求 macOS 11 或更高版本，并安装 Go 1.25、Xcode 命令行工具。当前分叉使用 Wails v2.10.2 构建：
+
+```shell
+go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2
+"$(go env GOPATH)/bin/wails" build -platform darwin/arm64
+open build/bin/wechatDataBackup.app
+```
+
+* 默认导出目录为 `~/Documents/wechatDataBackup`，配置和日志位于 `~/Library/Application Support/wechatDataBackup`。
+* 打开“设置”后会扫描 macOS 微信 3.x 的账号目录。检测到账号后，通过系统原生对话框输入 64 位十六进制数据库密钥；密钥会先经过数据库校验，仅保存在本次运行内存中，不写入配置。
+* 也可在启动前设置 `WECHAT_DB_KEY` 环境变量，供自动化测试或高级用户使用。
+* 打开既有备份时，在“设置 → 导出存储路径 → 修改”中选择包含 `User` 目录的备份根目录。
+* 分享单个会话时，macOS 会一并复制完整的 `wechatDataBackup.app`，可直接双击备份内的应用查看。
+* **微信 4.x 使用 `db_storage` 新结构和不同的解密参数，本分叉暂不支持直接导出微信 4.x。** 界面不会把这些目录误认为可导出的 3.x 数据。
+* 本地构建未经过 Apple 公证；首次打开如遇来源提示，请在“系统设置 → 隐私与安全性”中确认是否允许运行。
 
 3. 导出聊天记录
 电脑登陆微信，然后打开`wechatDataBackup.exe`后按照如图提示导出

@@ -1,7 +1,6 @@
 package wechat
 
 import (
-	"bufio"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -17,100 +16,120 @@ const (
 	defaultPageSize = 4096
 )
 
-func DecryptDataBase(path string, password []byte, expPath string) error {
-	sqliteFileHeader := []byte("SQLite format 3")
-	sqliteFileHeader = append(sqliteFileHeader, byte(0))
+var supportedPageSizes = []int{defaultPageSize, 1024}
 
+// ValidateDataBaseKey verifies a raw 32-byte key without modifying the source.
+// WeChat for macOS commonly uses 1024-byte pages, while Windows uses 4096.
+func ValidateDataBaseKey(path string, password []byte) bool {
+	fp, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer fp.Close()
+
+	firstPages, err := readFirstPages(fp)
+	if err != nil {
+		return false
+	}
+	_, _, err = derivePageKey(firstPages, password)
+	return err == nil
+}
+
+func DecryptDataBase(path string, password []byte, expPath string) error {
 	fp, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer fp.Close()
 
-	fpReader := bufio.NewReaderSize(fp, defaultPageSize*100)
-	// fpReader := bufio.NewReader(fp)
-
-	buffer := make([]byte, defaultPageSize)
-
-	n, err := fpReader.Read(buffer)
-	if err != nil && n != defaultPageSize {
-		return fmt.Errorf("read failed")
+	firstPages, err := readFirstPages(fp)
+	if err != nil {
+		return err
+	}
+	pageSize, key, err := derivePageKey(firstPages, password)
+	if err != nil {
+		return err
+	}
+	if _, err := fp.Seek(0, io.SeekStart); err != nil {
+		return err
 	}
 
-	salt := buffer[:16]
-	key := pbkdf2HMAC(password, salt, defaultIter, keySize)
-
-	page1 := buffer[16:defaultPageSize]
-
-	macSalt := xorBytes(salt, 0x3a)
-	macKey := pbkdf2HMAC(key, macSalt, 2, keySize)
-
-	hashMac := hmac.New(sha1.New, macKey)
-	hashMac.Write(page1[:len(page1)-32])
-	hashMac.Write([]byte{1, 0, 0, 0})
-
-	if !hmac.Equal(hashMac.Sum(nil), page1[len(page1)-32:len(page1)-12]) {
-		return fmt.Errorf("incorrect password")
-	}
-
-	outFilePath := expPath
-	outFile, err := os.Create(outFilePath)
+	outFile, err := os.Create(expPath)
 	if err != nil {
 		return err
 	}
 	defer outFile.Close()
 
-	// Write SQLite file header
-	_, err = outFile.Write(sqliteFileHeader)
-	if err != nil {
-		return err
-	}
-
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return err
 	}
+	page := make([]byte, pageSize)
+	for pageNumber := 1; ; pageNumber++ {
+		n, readErr := io.ReadFull(fp, page)
+		if readErr == io.EOF && n == 0 {
+			break
+		}
+		if readErr != nil {
+			return fmt.Errorf("read page %d: got %d of %d bytes: %w", pageNumber, n, pageSize, readErr)
+		}
 
-	page1 = buffer[16:defaultPageSize]
-	iv := page1[len(page1)-48 : len(page1)-32]
-	stream := cipher.NewCBCDecrypter(block, iv)
-	decrypted := make([]byte, len(page1)-48)
-	stream.CryptBlocks(decrypted, page1[:len(page1)-48])
-	_, err = outFile.Write(decrypted)
-	if err != nil {
-		return err
-	}
-	_, err = outFile.Write(page1[len(page1)-48:])
-	if err != nil {
-		return err
-	}
-
-	for {
-		n, err = fpReader.Read(buffer)
-		if err != nil {
-			if err == io.EOF {
-				break
+		reserveStart := pageSize - 48
+		iv := page[reserveStart : reserveStart+16]
+		encrypted := page[:reserveStart]
+		contentStart := 0
+		if pageNumber == 1 {
+			contentStart = 16
+			if _, err := outFile.Write([]byte("SQLite format 3\x00")); err != nil {
+				return err
 			}
-			return err
-		} else if n < defaultPageSize {
-			return fmt.Errorf("read data to short %d", n)
 		}
-
-		iv := buffer[len(buffer)-48 : len(buffer)-32]
 		stream := cipher.NewCBCDecrypter(block, iv)
-		decrypted := make([]byte, len(buffer)-48)
-		stream.CryptBlocks(decrypted, buffer[:len(buffer)-48])
-		_, err = outFile.Write(decrypted)
-		if err != nil {
+		decrypted := make([]byte, reserveStart-contentStart)
+		stream.CryptBlocks(decrypted, encrypted[contentStart:])
+		if _, err := outFile.Write(decrypted); err != nil {
 			return err
 		}
-		_, err = outFile.Write(buffer[len(buffer)-48:])
-		if err != nil {
+		if _, err := outFile.Write(page[reserveStart:]); err != nil {
 			return err
 		}
 	}
-
 	return nil
+}
+
+func readFirstPages(fp *os.File) ([]byte, error) {
+	buffer := make([]byte, defaultPageSize)
+	n, err := io.ReadFull(fp, buffer)
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		if n >= 1024 {
+			return buffer[:n], nil
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read database header: %w", err)
+	}
+	return buffer, nil
+}
+
+func derivePageKey(buffer, password []byte) (int, []byte, error) {
+	for _, pageSize := range supportedPageSizes {
+		if len(buffer) < pageSize {
+			continue
+		}
+		page := buffer[:pageSize]
+		salt := page[:16]
+		key := pbkdf2HMAC(password, salt, defaultIter, keySize)
+		macKey := pbkdf2HMAC(key, xorBytes(salt, 0x3a), 2, keySize)
+		hashMac := hmac.New(sha1.New, macKey)
+		// Page one excludes its salt and includes the IV. The final 12 bytes
+		// after the 20-byte SHA1 HMAC are unused by this SQLCipher layout.
+		hashMac.Write(page[16 : pageSize-32])
+		hashMac.Write([]byte{1, 0, 0, 0})
+		if hmac.Equal(hashMac.Sum(nil), page[pageSize-32:pageSize-12]) {
+			return pageSize, key, nil
+		}
+	}
+	return 0, nil, fmt.Errorf("incorrect password or unsupported SQLCipher layout")
 }
 
 func pbkdf2HMAC(password, salt []byte, iter, keyLen int) []byte {
@@ -146,25 +165,3 @@ func xorBytes(a []byte, b byte) []byte {
 	}
 	return result
 }
-
-/*
-func main() {
-
-	str := "82b1a210335140a1bc8a57397391186494abe666595b4f408095538b5518f7d5"
-	// 将十六进制字符串解码为字节
-	password, err := hex.DecodeString(str)
-	if err != nil {
-		fmt.Println("解码出错:", err)
-		return
-	}
-
-	fmt.Println(hex.EncodeToString(password))
-
-	err = decryptMsg("Media.db", password)
-	if err != nil {
-		fmt.Println("Error:", err)
-	} else {
-		fmt.Println("Decryption successful!")
-	}
-}
-*/
