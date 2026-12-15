@@ -34,7 +34,7 @@
 * 导出后数据可以做永久化保存，即使微信停止支持，聊天记录也可以随时查看。
 * 前端界面尽量与微信界面保持一致，减少使用成本。
 * Windows 版本支持 Windows 32/64 位微信 3.x。
-* macOS 分叉支持 Apple Silicon（macOS 11+）、既有备份浏览，以及 macOS 微信 3.x 的解密导出。
+* macOS 分叉支持 Apple Silicon（macOS 11+）、既有备份浏览、macOS 微信 3.x 解密导出，以及微信 4.x 的实验性适配。
 
 效果图如下：
 
@@ -68,11 +68,13 @@ open build/bin/wechatDataBackup.app
 ```
 
 * 默认导出目录为 `~/Documents/wechatDataBackup`，配置和日志位于 `~/Library/Application Support/wechatDataBackup`。
-* 打开“设置”后会扫描 macOS 微信 3.x 的账号目录。检测到账号后，通过系统原生对话框输入 64 位十六进制数据库密钥；密钥会先经过数据库校验，仅保存在本次运行内存中，不写入配置。
+* 打开“设置”后会扫描 macOS 微信 3.x 和 4.x 的账号目录。检测到账号后，通过系统原生对话框输入 64 位十六进制数据库密钥；密钥会先经过数据库校验，仅保存在本次运行内存中，不写入配置或日志。
+* 微信 4.x 同时接受 32 字节账号主密钥和已派生的原始加密密钥。无需管理员权限，程序不会自动扫描微信进程内存。
 * 也可在启动前设置 `WECHAT_DB_KEY` 环境变量，供自动化测试或高级用户使用。
 * 打开既有备份时，在“设置 → 导出存储路径 → 修改”中选择包含 `User` 目录的备份根目录。
-* 分享单个会话时，macOS 会一并复制完整的 `wechatDataBackup.app`，可直接双击备份内的应用查看。
-* **微信 4.x 使用 `db_storage` 新结构和不同的解密参数，本分叉暂不支持直接导出微信 4.x。** 界面不会把这些目录误认为可导出的 3.x 数据。
+* 微信 3.x 分享单个会话时，macOS 会一并复制完整的 `wechatDataBackup.app`，可直接双击备份内的应用查看。
+* **微信 4.x 支持目前为实验性适配。** 已实现 `db_storage` 账号发现、SQLCipher 4 解密、全账号导出，以及会话、联系人、消息分片合并、群成员和常用富文本读取；合成数据库测试覆盖多页解密、损坏检测、跨分片排序和 zstd 内容解码。
+* 真实微信 4.2.1 账号的完整导出仍需使用合法密钥做端到端验证。4.x 单会话分享暂不支持；图片、视频、语音和文件的界面资源关联仍待真实样本核验，全账号导出会原样复制账号下的 `msg` 媒体目录。
 * 本地构建未经过 Apple 公证；首次打开如遇来源提示，请在“系统设置 → 隐私与安全性”中确认是否允许运行。
 
 3. 导出聊天记录
@@ -147,6 +149,7 @@ A: Win7电脑需要安装WebView2运行时才能正常使用。github release版
 - silk语音消息解码 [silk-v3-decoder](https://github.com/kn007/silk-v3-decoder)
 - PCM转MP3 [lame](https://github.com/viert/lame.git)
 - Dat图片解码 [wechatDatDecode](https://github.com/liuggchen/wechatDatDecode)
+- 微信 4.x 数据格式研究参考 [wechat-cli](https://github.com/0xd219b/wechat-cli)、[GreenBubbles 数据库格式文档](https://github.com/bojieli/greenbubbles/blob/main/docs/WECHAT_DATABASE_FORMAT.md)
 
 ## 交流/讨论
 ![](./res/wechatQR.png)

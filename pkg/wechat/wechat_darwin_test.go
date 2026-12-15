@@ -8,6 +8,28 @@ import (
 	"testing"
 )
 
+func TestDiscoverDarwinV4Accounts(t *testing.T) {
+	root := t.TempDir()
+	accountPath := filepath.Join(root, "wxid_test_ab12")
+	for _, name := range []string{"session/session.db", "contact/contact.db", "message/message_0.db"} {
+		path := filepath.Join(accountPath, "db_storage", name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("encrypted"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := &WeChatInfoList{Info: make([]WeChatInfo, 0)}
+	discoverDarwinV4Accounts(root, make(map[string]bool), list)
+	if len(list.Info) != 1 {
+		t.Fatalf("found %d accounts, want 1", len(list.Info))
+	}
+	if list.Info[0].StorageVersion != 4 || list.Info[0].FilePath != accountPath {
+		t.Fatalf("unexpected account: %+v", list.Info[0])
+	}
+}
+
 func TestDiscoverDarwinAccounts(t *testing.T) {
 	root := t.TempDir()
 	msgPath := filepath.Join(root, "2.0b4.0.9", "wxid_test", "Msg")

@@ -21,9 +21,9 @@ var darwinKeyCache = struct {
 	keys map[string]string
 }{keys: make(map[string]string)}
 
-// GetWeChatAllInfo discovers WeChat 3.x account directories on macOS. WeChat 4.x
-// uses the incompatible db_storage schema and is intentionally not misreported
-// as a legacy account.
+// GetWeChatAllInfo discovers WeChat 3.x and 4.x account directories on macOS.
+// StorageVersion is kept internal so the exporter and data provider can select
+// the appropriate SQLCipher profile and schema.
 func GetWeChatAllInfo() *WeChatInfoList {
 	list := &WeChatInfoList{Info: make([]WeChatInfo, 0)}
 	home, err := os.UserHomeDir()
@@ -38,6 +38,7 @@ func GetWeChatAllInfo() *WeChatInfoList {
 		filepath.Join(home, "Library", "Application Support", "com.tencent.xinWeChat"),
 	}
 	seen := make(map[string]bool)
+	discoverDarwinV4Accounts(filepath.Join(containerData, "Documents", "xwechat_files"), seen, list)
 	for _, root := range roots {
 		discoverDarwinAccounts(root, seen, list)
 	}
@@ -97,6 +98,35 @@ func discoverDarwinAccounts(root string, seen map[string]bool, list *WeChatInfoL
 	})
 }
 
+func discoverDarwinV4Accounts(root string, seen map[string]bool, list *WeChatInfoList) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		accountPath, err := filepath.Abs(filepath.Join(root, entry.Name()))
+		if err != nil || seen[accountPath] {
+			continue
+		}
+		storagePath := filepath.Join(accountPath, "db_storage")
+		if _, err := os.Stat(filepath.Join(storagePath, "session", "session.db")); err != nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(storagePath, "contact", "contact.db")); err != nil {
+			continue
+		}
+		seen[accountPath] = true
+		list.Info = append(list.Info, WeChatInfo{
+			FilePath:       accountPath,
+			AcountName:     entry.Name(),
+			StorageVersion: 4,
+		})
+	}
+}
+
 func darwinWeChatPID() uint32 {
 	processes, err := process.Processes()
 	if err != nil {
@@ -139,7 +169,7 @@ func GetWeChatKey(info *WeChatInfo) string {
 	if key == "" {
 		script := `on run argv
 set accountName to item 1 of argv
-set promptText to "账号 " & accountName & " 的 64 位数据库密钥。密钥仅保存在本次运行内存中。"
+set promptText to "账号 " & accountName & " 的 64 位数据库密钥（主密钥或原始密钥）。密钥仅保存在本次运行内存中。"
 set dialogResult to display dialog promptText default answer "" with hidden answer buttons {"取消", "使用此密钥"} default button "使用此密钥" with title "wechatDataBackup for macOS"
 return text returned of dialogResult
 end run`
@@ -156,11 +186,21 @@ end run`
 		return ""
 	}
 	mediaDB := filepath.Join(info.FilePath, "Msg", "Media.db")
-	if _, err := os.Stat(mediaDB); err != nil {
-		mediaDB = filepath.Join(info.FilePath, "Msg", "MicroMsg.db")
+	valid := false
+	if info.StorageVersion == 4 {
+		mediaDB = filepath.Join(info.FilePath, "db_storage", "session", "session.db")
+		if _, err := os.Stat(mediaDB); err != nil {
+			mediaDB = filepath.Join(info.FilePath, "db_storage", "contact", "contact.db")
+		}
+		valid = ValidateDataBaseKeyV4(mediaDB, rawKey)
+	} else {
+		if _, err := os.Stat(mediaDB); err != nil {
+			mediaDB = filepath.Join(info.FilePath, "Msg", "MicroMsg.db")
+		}
+		valid = ValidateDataBaseKey(mediaDB, rawKey)
 	}
-	if !ValidateDataBaseKey(mediaDB, rawKey) {
-		log.Println("database key validation failed:", mediaDB)
+	if !valid {
+		log.Println("database key validation failed")
 		return ""
 	}
 

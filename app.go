@@ -23,7 +23,7 @@ const (
 	configDefaultUserKey = "userConfig.defaultUser"
 	configUsersKey       = "userConfig.users"
 	configExportPathKey  = "exportPath"
-	appVersion           = "v1.2.4-macos.1"
+	appVersion           = "v1.2.4-macos.2"
 )
 
 type FileLoader struct {
@@ -153,7 +153,9 @@ func NewApp() *App {
 		log.Println("not config exist")
 	}
 	log.Printf("default: %s users: %v\n", a.defaultUser, a.users)
-	if len(a.users) == 0 {
+	// The bundled legacy tour quits when its Windows export controls are absent.
+	// Keep macOS on the normal settings flow instead of enabling that tour.
+	if len(a.users) == 0 && stdRuntime.GOOS != "darwin" {
 		a.firstStart = true
 	}
 
@@ -291,11 +293,12 @@ func (a *App) ExportWeChatAllData(full bool, acountName string) {
 			os.MkdirAll(prefixExportPath, 0755)
 		}
 
-		expPath := prefixExportPath + pInfo.AcountName
+		expPath := filepath.Join(prefixExportPath, pInfo.AcountName)
 		_, err = os.Stat(expPath)
 		if err == nil {
 			if !full {
 				os.RemoveAll(filepath.Join(expPath, "Msg"))
+				os.RemoveAll(filepath.Join(expPath, "db_storage"))
 			} else {
 				os.RemoveAll(expPath)
 			}
@@ -329,7 +332,7 @@ func (a *App) ExportWeChatAllData(full bool, acountName string) {
 }
 
 func (a *App) createWechatDataProvider(resPath string, prefix string) error {
-	if a.provider != nil && a.provider.SelfInfo != nil && filepath.Base(resPath) == a.provider.SelfInfo.UserName {
+	if a.provider != nil && a.provider.SelfInfo != nil && a.provider.MatchesResourcePath(resPath) {
 		log.Println("WechatDataProvider not need create:", a.provider.SelfInfo.UserName)
 		return nil
 	}

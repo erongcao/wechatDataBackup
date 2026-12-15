@@ -180,6 +180,7 @@ type WeChatMessage struct {
 	LocationInfo    LocationInfo   `json:"LocationInfo"`
 	compressContent []byte
 	bytesExtra      []byte
+	sortSeq         int64
 }
 
 type WeChatMessageList struct {
@@ -255,6 +256,7 @@ type WechatDataProvider struct {
 	msgDBs        []*wechatMsgDB
 	userInfoMap   map[string]WeChatUserInfo
 	userInfoMtx   sync.Mutex
+	v4            *wechatV4Data
 
 	SelfInfo    *WeChatUserInfo
 	ContactList *WeChatContactList
@@ -323,6 +325,9 @@ func CreateWechatDataProvider(resPath string, prefixRes string) (*WechatDataProv
 	provider.prefixResPath = prefixRes
 	provider.msgDBs = make([]*wechatMsgDB, 0)
 	log.Println(resPath)
+	if isWechatV4Backup(resPath) {
+		return createWechatV4DataProvider(resPath, prefixRes)
+	}
 
 	userName := filepath.Base(resPath)
 	MicroMsgDBPath := filepath.Join(resPath, "Msg", MicroMsgDB)
@@ -409,7 +414,17 @@ func CreateWechatDataProvider(resPath string, prefixRes string) (*WechatDataProv
 	return provider, nil
 }
 
+// MatchesResourcePath identifies the exported account backing this provider.
+// WeChat 4.x directory names can differ from the real self username.
+func (P *WechatDataProvider) MatchesResourcePath(resPath string) bool {
+	return P != nil && filepath.Clean(P.resPath) == filepath.Clean(resPath)
+}
+
 func (P *WechatDataProvider) WechatWechatDataProviderClose() {
+	if P.v4 != nil {
+		P.v4.close()
+		P.v4 = nil
+	}
 	if P.microMsg != nil {
 		err := P.microMsg.Close()
 		if err != nil {
@@ -441,6 +456,9 @@ func (P *WechatDataProvider) WechatWechatDataProviderClose() {
 }
 
 func (P *WechatDataProvider) WechatGetUserInfoByName(name string) (*WeChatUserInfo, error) {
+	if P.v4 != nil {
+		return P.v4.getUserInfo(name)
+	}
 	info := &WeChatUserInfo{}
 
 	var UserName, Alias, ReMark, NickName string
@@ -521,6 +539,9 @@ func (P *WechatDataProvider) WechatGetOpenIMMUserInfoByName(name string) (*WeCha
 }
 
 func (P *WechatDataProvider) WeChatGetSessionList(pageIndex int, pageSize int) (*WeChatSessionList, error) {
+	if P.v4 != nil {
+		return P.v4.getSessionList(pageIndex, pageSize)
+	}
 	List := &WeChatSessionList{}
 	List.Rows = make([]WeChatSession, 0)
 
@@ -646,6 +667,9 @@ func (P *WechatDataProvider) WeChatGetMessageListByTime(userName string, time in
 }
 
 func (P *WechatDataProvider) weChatGetMessageListByTime(userName string, time int64, pageSize int, direction Message_Search_Direction) (*WeChatMessageList, error) {
+	if P.v4 != nil {
+		return P.v4.getMessageListByTime(userName, time, pageSize, direction)
+	}
 	List := &WeChatMessageList{}
 	List.Rows = make([]WeChatMessage, 0)
 	index := P.wechatFindDBIndex(userName, time, direction)
@@ -837,6 +861,9 @@ func (P *WechatDataProvider) WeChatGetMessageListByType(userName string, time in
 }
 
 func (P *WechatDataProvider) WeChatGetMessageDate(userName string) (*WeChatMessageDate, error) {
+	if P.v4 != nil {
+		return P.v4.getMessageDate(userName)
+	}
 	messageData := &WeChatMessageDate{}
 	messageData.Date = make([]string, 0)
 	messageData.Total = 0
@@ -888,6 +915,9 @@ func (P *WechatDataProvider) WeChatGetMessageDate(userName string) (*WeChatMessa
 }
 
 func (P *WechatDataProvider) WeChatGetChatRoomUserList(chatroom string) (*WeChatUserList, error) {
+	if P.v4 != nil {
+		return P.v4.getChatRoomUserList(chatroom)
+	}
 	userList := &WeChatUserList{}
 	userList.Users = make([]WeChatUserInfo, 0)
 	userList.Total = 0
@@ -1021,9 +1051,17 @@ func (P *WechatDataProvider) wechatMessageCompressContentHandle(msg *WeChatMessa
 		log.Println("UncompressBlock failed:", err, msg.MsgSvrId)
 		return
 	}
+	P.wechatMessageXMLContentHandle(msg, unCompressContent[:ulen])
+}
 
+// wechatMessageXMLContentHandle parses both legacy decompressed content and
+// the plain/zstd-decoded XML stored directly in WeChat 4.x message_content.
+func (P *WechatDataProvider) wechatMessageXMLContentHandle(msg *WeChatMessage, content []byte) {
+	for len(content) > 0 && content[len(content)-1] == 0 {
+		content = content[:len(content)-1]
+	}
 	compMsg := etree.NewDocument()
-	if err := compMsg.ReadFromBytes(unCompressContent[:ulen-1]); err != nil {
+	if err := compMsg.ReadFromBytes(content); err != nil {
 		// os.WriteFile("D:\\tmp\\"+string(msg.LocalId)+".xml", unCompressContent[:ulen], 0600)
 		log.Println("ReadFromBytes failed:", err)
 		return
@@ -1336,7 +1374,9 @@ func (P *WechatDataProvider) WechatGetUserInfoByNameOnCache(name string) (*WeCha
 
 	var pinfo *WeChatUserInfo
 	var err error
-	if strings.HasSuffix(name, "@openim") {
+	if P.v4 != nil {
+		pinfo, err = P.v4.getUserInfo(name)
+	} else if strings.HasSuffix(name, "@openim") {
 		pinfo, err = P.WechatGetOpenIMMUserInfoByName(name)
 	} else {
 		pinfo, err = P.WechatGetUserInfoByName(name)
@@ -1395,6 +1435,9 @@ func (P *WechatDataProvider) wechatGetAllContact() (*WeChatContactList, error) {
 }
 
 func WechatGetAccountInfo(resPath, prefixRes, accountName string) (*WeChatAccountInfo, error) {
+	if isWechatV4Backup(resPath) {
+		return wechatV4GetAccountInfo(resPath, prefixRes, accountName)
+	}
 	MicroMsgDBPath := filepath.Join(resPath, "Msg", MicroMsgDB)
 	if _, err := os.Stat(MicroMsgDBPath); err != nil {
 		log.Println("MicroMsgDBPath:", MicroMsgDBPath, err)
@@ -1667,6 +1710,9 @@ func (P *WechatDataProvider) WeChatGetSessionBookMaskList(userName string) (*WeC
 }
 
 func (P *WechatDataProvider) WeChatExportDataByUserName(userName, exportPath string) error {
+	if P.v4 != nil {
+		return errors.New("WeChat 4.x single-conversation sharing is not supported; use full account export")
+	}
 
 	err := P.WeChatExportDBByUserName(userName, exportPath)
 	if err != nil {

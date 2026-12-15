@@ -21,14 +21,15 @@ import (
 )
 
 type WeChatInfo struct {
-	ProcessID   uint32
-	FilePath    string
-	AcountName  string
-	Version     string
-	Is64Bits    bool
-	DllBaseAddr uintptr
-	DllBaseSize uint32
-	DBKey       string
+	ProcessID      uint32
+	FilePath       string
+	AcountName     string
+	Version        string
+	Is64Bits       bool
+	DllBaseAddr    uintptr
+	DllBaseSize    uint32
+	DBKey          string
+	StorageVersion int `json:"-"`
 }
 
 type WeChatInfoList struct {
@@ -52,6 +53,10 @@ func ExportWeChatAllData(info WeChatInfo, expPath string, progress chan<- string
 	fileInfo, err := os.Stat(info.FilePath)
 	if err != nil || !fileInfo.IsDir() {
 		progress <- fmt.Sprintf("{\"status\":\"error\", \"result\":\"%s error\"}", info.FilePath)
+		return
+	}
+	if info.StorageVersion == 4 {
+		exportWeChatV4AllData(info, expPath, progress)
 		return
 	}
 	if !exportWeChatDateBase(info, expPath, progress) {

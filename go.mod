@@ -6,12 +6,14 @@ require (
 	github.com/beevik/etree v1.3.0
 	github.com/git-jiadong/go-lame v0.0.0-20241215065806-397455857191
 	github.com/git-jiadong/go-silk v0.0.0-20241215085148-b8734e30c24b
+	github.com/klauspost/compress v1.17.11
 	github.com/mattn/go-sqlite3 v1.14.22
 	github.com/pierrec/lz4 v2.6.1+incompatible
 	github.com/pkg/browser v0.0.0-20210911075715-681adbf594b8
 	github.com/shirou/gopsutil/v3 v3.24.2
 	github.com/spf13/viper v1.18.2
 	github.com/wailsapp/wails/v2 v2.9.1
+	golang.org/x/crypto v0.23.0
 	golang.org/x/net v0.25.0
 	golang.org/x/sys v0.20.0
 	google.golang.org/protobuf v1.31.0
@@ -60,7 +62,6 @@ require (
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	go.uber.org/atomic v1.9.0 // indirect
 	go.uber.org/multierr v1.9.0 // indirect
-	golang.org/x/crypto v0.23.0 // indirect
 	golang.org/x/exp v0.0.0-20230905200255-921286631fa9 // indirect
 	golang.org/x/text v0.15.0 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
