@@ -35,6 +35,7 @@ type WeChatInfo struct {
 type WeChatInfoList struct {
 	Info  []WeChatInfo `json:"Info"`
 	Total int          `json:"Total"`
+	Error string       `json:"Error,omitempty"`
 }
 
 type wechatMediaMSG struct {

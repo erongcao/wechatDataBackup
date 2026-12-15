@@ -30,6 +30,14 @@ func TestDiscoverDarwinV4Accounts(t *testing.T) {
 	}
 }
 
+func TestGetWeChatKeyV4DoesNotPrompt(t *testing.T) {
+	t.Setenv("WECHAT_DB_KEY", "")
+	info := &WeChatInfo{StorageVersion: 4}
+	if key := GetWeChatKey(info); key != "" {
+		t.Fatalf("key = %q, want empty", key)
+	}
+}
+
 func TestDiscoverDarwinAccounts(t *testing.T) {
 	root := t.TempDir()
 	msgPath := filepath.Join(root, "2.0b4.0.9", "wxid_test", "Msg")

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"wechatDataBackup/pkg/wechat"
 )
 
 func TestFileLoaderSupportsMacPathsAndRanges(t *testing.T) {
@@ -52,5 +54,24 @@ func TestResolveExportPathAcceptsLegacySeparators(t *testing.T) {
 	expected := filepath.Join(root, "User", "wxid_test", "FileStorage", "a.jpg")
 	if actual != expected {
 		t.Fatalf("path = %q, want %q", actual, expected)
+	}
+}
+
+func TestMissingDatabaseKeyMessage(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		info    wechat.WeChatInfo
+		wantMsg bool
+	}{
+		{name: "valid key", info: wechat.WeChatInfo{StorageVersion: 4, DBKey: "test"}},
+		{name: "missing 3.x key", info: wechat.WeChatInfo{StorageVersion: 3}, wantMsg: true},
+		{name: "missing 4.x key", info: wechat.WeChatInfo{StorageVersion: 4}, wantMsg: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			message := missingDatabaseKeyMessage(&test.info)
+			if (message != "") != test.wantMsg {
+				t.Fatalf("message = %q, wantMsg = %t", message, test.wantMsg)
+			}
+		})
 	}
 }

@@ -23,7 +23,7 @@ const (
 	configDefaultUserKey = "userConfig.defaultUser"
 	configUsersKey       = "userConfig.users"
 	configExportPathKey  = "exportPath"
-	appVersion           = "v1.2.4-macos.2"
+	appVersion           = "v1.2.4-macos.5"
 )
 
 type FileLoader struct {
@@ -96,17 +96,19 @@ type App struct {
 }
 
 type WeChatInfo struct {
-	ProcessID  uint32 `json:"PID"`
-	FilePath   string `json:"FilePath"`
-	AcountName string `json:"AcountName"`
-	Version    string `json:"Version"`
-	Is64Bits   bool   `json:"Is64Bits"`
-	DBKey      string `json:"DBkey"`
+	ProcessID      uint32 `json:"PID"`
+	FilePath       string `json:"FilePath"`
+	AcountName     string `json:"AcountName"`
+	Version        string `json:"Version"`
+	Is64Bits       bool   `json:"Is64Bits"`
+	DBKey          string `json:"DBkey"`
+	StorageVersion int    `json:"StorageVersion"`
 }
 
 type WeChatInfoList struct {
 	Info  []WeChatInfo `json:"Info"`
 	Total int          `json:"Total"`
+	Error string       `json:"Error,omitempty"`
 }
 
 type WeChatAccountInfos struct {
@@ -246,6 +248,7 @@ func (a *App) GetWeChatAllInfo() string {
 	}
 
 	a.infoList = wechat.GetWeChatAllInfo()
+	infoList.Error = a.infoList.Error
 	for i := range a.infoList.Info {
 		var info WeChatInfo
 		info.ProcessID = a.infoList.Info[i].ProcessID
@@ -254,14 +257,24 @@ func (a *App) GetWeChatAllInfo() string {
 		info.Version = a.infoList.Info[i].Version
 		info.Is64Bits = a.infoList.Info[i].Is64Bits
 		info.DBKey = a.infoList.Info[i].DBKey
+		info.StorageVersion = a.infoList.Info[i].StorageVersion
 		infoList.Info = append(infoList.Info, info)
 		infoList.Total += 1
-		log.Printf("ProcessID %d, FilePath %s, AcountName %s, Version %s, Is64Bits %t", info.ProcessID, info.FilePath, info.AcountName, info.Version, info.Is64Bits)
 	}
 	infoStr, _ := json.Marshal(infoList)
 	// log.Println(string(infoStr))
 
 	return string(infoStr)
+}
+
+func missingDatabaseKeyMessage(info *wechat.WeChatInfo) string {
+	if info.DBKey != "" {
+		return ""
+	}
+	if info.StorageVersion == 4 {
+		return "当前版本无法自动获取微信 4.x 数据库密钥，真实解密导出尚未支持；现有备份未被修改。"
+	}
+	return "未获得微信数据库密钥，已取消导出；现有备份未被修改。"
 }
 
 func (a *App) ExportWeChatAllData(full bool, acountName string) {
@@ -284,6 +297,12 @@ func (a *App) ExportWeChatAllData(full bool, acountName string) {
 		if pInfo == nil {
 			close(progress)
 			runtime.EventsEmit(a.ctx, "exportData", fmt.Sprintf("{\"status\":\"error\", \"result\":\"%s error\"}", acountName))
+			return
+		}
+		if message := missingDatabaseKeyMessage(pInfo); message != "" {
+			close(progress)
+			event, _ := json.Marshal(map[string]string{"status": "error", "result": message})
+			runtime.EventsEmit(a.ctx, "exportData", string(event))
 			return
 		}
 

@@ -25,6 +25,7 @@ var darwinKeyCache = struct {
 // StorageVersion is kept internal so the exporter and data provider can select
 // the appropriate SQLCipher profile and schema.
 func GetWeChatAllInfo() *WeChatInfoList {
+	log.Println("Discover WeChat accounts")
 	list := &WeChatInfoList{Info: make([]WeChatInfo, 0)}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -38,18 +39,34 @@ func GetWeChatAllInfo() *WeChatInfoList {
 		filepath.Join(home, "Library", "Application Support", "com.tencent.xinWeChat"),
 	}
 	seen := make(map[string]bool)
-	discoverDarwinV4Accounts(filepath.Join(containerData, "Documents", "xwechat_files"), seen, list)
+	v4Root := filepath.Join(containerData, "Documents", "xwechat_files")
+	if err := discoverDarwinV4Accounts(v4Root, seen, list); err != nil {
+		log.Println("WeChat 4.x account root unavailable:", err)
+		if os.IsPermission(err) {
+			list.Error = "macOS 未授权读取微信数据。请在“系统设置 → 隐私与安全性 → 完全磁盘访问权限”中允许 wechatDataBackup，然后重新打开应用。"
+		} else if !os.IsNotExist(err) {
+			list.Error = "读取微信 4.x 数据目录失败：" + err.Error()
+		}
+	}
 	for _, root := range roots {
 		discoverDarwinAccounts(root, seen, list)
 	}
 
 	pid := darwinWeChatPID()
 	version := darwinWeChatVersion()
+	log.Printf("WeChat discovery: %d account directories, pid=%d, version=%s", len(list.Info), pid, version)
+	v4KeyMissing := false
 	for i := range list.Info {
 		list.Info[i].ProcessID = pid
 		list.Info[i].Version = version
 		list.Info[i].Is64Bits = runtime.GOARCH == "arm64" || runtime.GOARCH == "amd64"
 		list.Info[i].DBKey = GetWeChatKey(&list.Info[i])
+		if list.Info[i].StorageVersion == 4 && list.Info[i].DBKey == "" {
+			v4KeyMissing = true
+		}
+	}
+	if v4KeyMissing {
+		list.Error = "已发现微信 4.x 账号，但当前版本无法自动获取数据库密钥，真实解密导出尚未支持。无需输入微信密码；微信 3.x 仍可使用手工密钥。"
 	}
 	sort.Slice(list.Info, func(i, j int) bool { return list.Info[i].AcountName < list.Info[j].AcountName })
 	list.Total = len(list.Info)
@@ -98,24 +115,28 @@ func discoverDarwinAccounts(root string, seen map[string]bool, list *WeChatInfoL
 	})
 }
 
-func discoverDarwinV4Accounts(root string, seen map[string]bool, list *WeChatInfoList) {
+func discoverDarwinV4Accounts(root string, seen map[string]bool, list *WeChatInfoList) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return
+		return err
 	}
+	candidates, missingSession, missingContact := 0, 0, 0
 	for _, entry := range entries {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
+		candidates++
 		accountPath, err := filepath.Abs(filepath.Join(root, entry.Name()))
 		if err != nil || seen[accountPath] {
 			continue
 		}
 		storagePath := filepath.Join(accountPath, "db_storage")
 		if _, err := os.Stat(filepath.Join(storagePath, "session", "session.db")); err != nil {
+			missingSession++
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(storagePath, "contact", "contact.db")); err != nil {
+			missingContact++
 			continue
 		}
 		seen[accountPath] = true
@@ -125,6 +146,8 @@ func discoverDarwinV4Accounts(root string, seen map[string]bool, list *WeChatInf
 			StorageVersion: 4,
 		})
 	}
+	log.Printf("WeChat 4.x discovery: %d directories, %d without session, %d without contact", candidates, missingSession, missingContact)
+	return nil
 }
 
 func darwinWeChatPID() uint32 {
@@ -155,8 +178,10 @@ func darwinWeChatVersion() string {
 	return "3.x"
 }
 
-// GetWeChatKey accepts WECHAT_DB_KEY for automation and otherwise displays a
-// native macOS password prompt. Keys remain in memory and are never persisted.
+// GetWeChatKey accepts WECHAT_DB_KEY for automation. WeChat 3.x otherwise uses
+// a native macOS password prompt. WeChat 4.x never prompts for a single account
+// key because current versions may use independently encrypted databases.
+// Keys remain in memory and are never persisted.
 func GetWeChatKey(info *WeChatInfo) string {
 	darwinKeyCache.Lock()
 	key := darwinKeyCache.keys[info.FilePath]
@@ -166,19 +191,15 @@ func GetWeChatKey(info *WeChatInfo) string {
 	}
 
 	key = strings.TrimSpace(os.Getenv("WECHAT_DB_KEY"))
+	if key == "" && info.StorageVersion == 4 {
+		return ""
+	}
 	if key == "" {
-		script := `on run argv
-set accountName to item 1 of argv
-set promptText to "账号 " & accountName & " 的 64 位数据库密钥（主密钥或原始密钥）。密钥仅保存在本次运行内存中。"
-set dialogResult to display dialog promptText default answer "" with hidden answer buttons {"取消", "使用此密钥"} default button "使用此密钥" with title "wechatDataBackup for macOS"
-return text returned of dialogResult
-end run`
-		output, err := exec.Command("osascript", "-e", script, info.AcountName).Output()
-		if err != nil {
-			log.Println("database key prompt cancelled:", err)
+		key = strings.TrimSpace(promptDarwinKey(info.AcountName))
+		if key == "" {
+			log.Println("database key prompt cancelled or empty")
 			return ""
 		}
-		key = strings.TrimSpace(string(output))
 	}
 	rawKey, err := hex.DecodeString(key)
 	if err != nil || len(rawKey) != keySize {
